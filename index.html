@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>3D model check</title>
+<meta name="description" content="Open the shared 3D model, hide parts, move parts and check exact dimensions.">
+<link rel="stylesheet" href="viewer.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header id="top">
+  <button id="bParts" class="ic" title="Parts list">☰</button>
+  <div id="titleBox"><b id="title">Loading…</b><span id="sub"></span></div>
+  <button id="bHoles" class="tx">Holes</button>
+  <button id="bChecks" class="tx">Checks <span id="nChecks" class="badge">0</span></button>
+  <a id="bDown" class="tx" href="#" download>Download</a>
+</header>
+
+<main id="stage">
+  <canvas id="cv"></canvas>
+  <div id="labels"></div>
+  <div id="moved" hidden>Parts moved. Not the design position. <button id="bReset2">Reset</button></div>
+  <div id="views">
+    <button data-v="fit" title="Fit all">Fit</button>
+    <button data-v="iso">Iso</button>
+    <button data-v="top">Top</button>
+    <button data-v="front">Front</button>
+    <button data-v="right">Right</button>
+    <button id="bOrtho" title="Perspective / flat view">Persp</button>
+    <button id="bUp" title="Which axis points up">Z up</button>
+  </div>
+  <div id="progress"><div id="pbar"></div><span id="ptext">Loading model…</span></div>
+</main>
+
+<aside id="drawer" hidden>
+  <div class="dh"><b>Parts</b><button id="bCloseParts" class="ic">✕</button></div>
+  <div class="row">
+    <button id="bIsolate">Isolate</button><button id="bHide">Hide</button><button id="bShowAll">Show all</button><button id="bXray">X-ray</button>
+  </div>
+  <div id="tree"></div>
+</aside>
+
+<section id="panel" hidden>
+  <div class="dh"><b id="panelTitle"></b><span class="sp"></span><button id="bCopy" class="tx">Copy</button><button id="bCsv" class="tx">CSV</button><button id="bClosePanel" class="ic">✕</button></div>
+  <div id="panelBody"></div>
+</section>
+
+<section id="info">
+  <div id="infoBody"><p class="hint">Tap a part, a hole or a face to see its exact size.</p></div>
+</section>
+
+<nav id="tools">
+  <button data-t="select" class="on">Select</button>
+  <button data-t="measure">Measure</button>
+  <button data-t="datum">Datum</button>
+  <button data-t="move">Move</button>
+  <button data-t="section">Section</button>
+  <button data-t="explode">Explode</button>
+  <button id="bReset">Reset</button>
+</nav>
+<div id="toolOpts"></div>
+
+<script type="module" src="viewer.js"></script>
+</body>
+</html>
