@@ -69,5 +69,7 @@ tr.click:hover{background:#f1f4f7}
   #info{bottom:58px;max-height:36vh}
   #toolOpts{bottom:auto;top:60px;right:auto;left:8px}
   #views{top:auto;bottom:calc(36vh + 70px)}
+  /* move buttons sit at the top on phones: the "Parts moved" banner goes above the info box instead */
+  #moved{position:fixed;top:auto;bottom:calc(36vh + 66px);left:8px;transform:none;max-width:calc(100vw - 80px)}
 }
 @media(prefers-reduced-motion:reduce){#pbar{transition:none}}

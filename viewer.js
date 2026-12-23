@@ -44,8 +44,30 @@ controls.enableDamping = true; controls.dampingFactor = 0.15;
 const tctl = new TransformControls(camera, canvas);
 tctl.setSize(0.9);
 tctl.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
-tctl.addEventListener('objectChange', () => { if (tctl.object) { moved.add(tctl.object); markMoved(); } });
+tctl.addEventListener('objectChange', () => followPivot());
 scene.add(tctl);
+// The arrows sit on a pivot at the centre of the picked part (a part's own origin can be far from the part);
+// the part follows every slide / turn of the pivot.
+const pivot = new THREE.Object3D(); scene.add(pivot);
+const pivot0 = new THREE.Matrix4(), grp0 = new THREE.Matrix4();
+let moveObj = null;
+function attachMove(group) {
+  moveObj = group;
+  world.updateMatrixWorld(true);
+  new THREE.Box3().setFromObject(group).getCenter(pivot.position);
+  pivot.quaternion.identity(); pivot.scale.set(1, 1, 1); pivot.updateMatrixWorld(true);
+  pivot0.copy(pivot.matrixWorld).invert(); grp0.copy(group.matrixWorld);
+  tctl.attach(pivot);
+}
+function detachMove() { tctl.detach(); moveObj = null; }
+function followPivot() {
+  const o = moveObj; if (!o) return;
+  pivot.updateMatrixWorld(true); o.parent.updateMatrixWorld(true);
+  const m = pivot.matrixWorld.clone().multiply(pivot0).multiply(grp0).premultiply(o.parent.matrixWorld.clone().invert());
+  m.decompose(o.position, o.quaternion, o.scale);
+  o.updateMatrixWorld(true);
+  moved.add(o); markMoved();
+}
 
 function resize() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -283,14 +305,114 @@ function highlightFaces(inst, faceIdx, color) {
 
 // ---------------- picking ----------------
 const ray = new THREE.Raycaster();
-let down = null;
-canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: Date.now() }; });
+let down = null, lastTap = null;
+const DBL_MS = 400, DBL_PX = 30;   // double tap: second tap within 0.4 s and 30 px of the first
+canvas.addEventListener('pointerdown', (e) => {
+  down = { x: e.clientX, y: e.clientY, t: Date.now() };
+  // finger drag on the part being moved: the arrows win if one was touched (tctl handles pointerdown before this)
+  if (drag && drag.pending && drag.id === e.pointerId) {
+    drag.pending = false;
+    if (tctl.dragging) drag = null;
+    else canvas.setPointerCapture(e.pointerId);
+  }
+});
 canvas.addEventListener('pointerup', (e) => {
-  if (!down || tctl.dragging) return;
+  if (!down || tctl.dragging || (drag && drag.live)) return;
   const moveD = Math.hypot(e.clientX - down.x, e.clientY - down.y);
   if (moveD > 6 || Date.now() - down.t > 600) return;
+  const now = Date.now();
+  if (lastTap && now - lastTap.t < DBL_MS && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < DBL_PX) {
+    const snap = lastTap; lastTap = null;
+    onDoubleTap(e.clientX, e.clientY, snap);
+    return;
+  }
+  lastTap = { x: e.clientX, y: e.clientY, t: now, tool, datum: datum.clone(), datumLabel, hadAxes: !!datumObj };
   onTap(e.clientX, e.clientY);
 });
+
+// ---------------- double tap a part = pick it up and move it ----------------
+// Works in every tool. The part is selected, the Move tool opens with the arrows on it, and the part follows the
+// finger (or the mouse). Touching an arrow moves it in that one direction only; X / Y / Z locks the finger too.
+const coarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+if (coarse) tctl.setSize(1.4);              // bigger arrows for fingers
+let moveLock = 'free';                      // free | x | y | z
+let drag = null;                            // {id, obj, plane, hit0, pos0, sx, sy, pending, live}
+const fingers = new Set();
+const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
+const under = (o, root) => { while (o) { if (o === root) return true; o = o.parent; } return false; };
+
+function onDoubleTap(cx, cy, snap) {
+  if (snap.tool === 'datum') {   // the first tap set a datum: undo it, a double tap is not a datum pick
+    datum.copy(snap.datum); datumLabel = snap.datumLabel;
+    if (snap.hadAxes) showDatum(); else if (datumObj) { scene.remove(datumObj); datumObj = null; }
+  }
+  const h = hitAt(cx, cy);
+  if (h) { pickForMove(h.object.userData.inst); return; }
+  if (tool === 'move') { detachMove(); selectInst(null); clearOverlay(); markers.length = 0; info(moveHint()); }
+}
+function pickForMove(inst) {
+  if (tool !== 'move') setTool('move');
+  clearOverlay(); markers.length = 0; picks = [];
+  selectInst(inst); attachMove(inst.group); applyLock();
+  showPart(inst);
+  $('infoBody').insertAdjacentHTML('beforeend', '<p class="hint">Drag the part to move it. Drag an arrow, or pick X / Y / Z, to move it in one direction only. Reset puts it back.</p>');
+}
+function moveHint() {
+  return '<h3>Move</h3><p class="hint">Double-tap a part (or tap it here) to pick it up, then drag it with your finger, or drag an arrow to move it in one direction. ' +
+    'Reset puts every part back to the design position. Moving never changes the design.</p>';
+}
+function applyLock() {
+  tctl.showX = moveLock === 'free' || moveLock === 'x';
+  tctl.showY = moveLock === 'free' || moveLock === 'y';
+  tctl.showZ = moveLock === 'free' || moveLock === 'z';
+}
+function rayAt(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+  return ray.ray;
+}
+// capture phase: runs before OrbitControls, so touching the picked part drags it instead of turning the view
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.isPrimary) fingers.clear();
+  fingers.add(e.pointerId);
+  if (fingers.size > 1 || drag || tool !== 'move' || !moveObj || !tctl.object || tctl.mode !== 'translate' || e.button !== 0) return;
+  const h = hitAt(e.clientX, e.clientY);
+  if (!h || !under(h.object, moveObj)) return;
+  controls.enabled = false;
+  drag = { id: e.pointerId, obj: moveObj, hit0: h.point.clone(), pos0: pivot.position.clone(),
+    plane: new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), h.point),
+    sx: e.clientX, sy: e.clientY, pending: true, live: false };
+}, true);
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || drag.pending || drag.id !== e.pointerId) return;
+  if (!drag.live && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) < 5) return;
+  drag.live = true;
+  const r = rayAt(e.clientX, e.clientY);
+  let d;
+  if (moveLock === 'free') {           // in the screen plane through the touched point
+    const p = r.intersectPlane(drag.plane, new THREE.Vector3()); if (!p) return;
+    d = p.sub(drag.hit0);
+  } else {                             // along one axis: point of the axis line closest to the finger ray
+    const a = AXES[moveLock], w = drag.hit0.clone().sub(r.origin);
+    const b = a.dot(r.direction), den = 1 - b * b; if (den < 1e-4) return;   // axis points at the eye
+    const s = THREE.MathUtils.clamp((b * r.direction.dot(w) - a.dot(w)) / den, -sceneSize * 5, sceneSize * 5);
+    d = a.clone().multiplyScalar(s);
+  }
+  pivot.position.copy(drag.pos0).add(d);   // pivot is in the scene (world) frame
+  followPivot();
+  const inst = insts.find((i) => i.group === drag.obj);
+  info(`<h3>Moving ${esc(inst ? inst.name : 'part')}</h3><table class="xyz"><tr><td>Moved by</td><td>X</td><td class="n">${f2(d.x)}</td><td>Y</td><td class="n">${f2(d.y)}</td><td>Z</td><td class="n">${f2(d.z)}</td></tr></table>` +
+    '<p class="warn">Moved: not the design position. Reset puts it back.</p>');
+});
+const endDrag = (e) => {
+  fingers.delete(e.pointerId);
+  if (drag && drag.id === e.pointerId) {
+    if (drag.live) { const inst = insts.find((i) => i.group === drag.obj); if (inst) showPart(inst); }
+    drag = null; if (!tctl.dragging) controls.enabled = true;
+  }
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
 
 function hitAt(cx, cy) {
   const r = canvas.getBoundingClientRect();
@@ -493,12 +615,12 @@ function measure(a, b) {
 function onTap(cx, cy) {
   if (tool === 'move') {
     const h = hitAt(cx, cy);
-    if (h) { const inst = h.object.userData.inst; selectInst(inst); tctl.attach(inst.group); showPart(inst); }
-    else { tctl.detach(); }
+    if (h) { const inst = h.object.userData.inst; selectInst(inst); attachMove(inst.group); applyLock(); showPart(inst); }
+    else { detachMove(); }
     return;
   }
   const ent = entityAt(cx, cy);
-  if (!ent) { if (tool === 'select') { clearOverlay(); markers.length = 0; selectInst(null); info('<p class="hint">Tap a part, a hole or a face to see its exact size.</p>'); } return; }
+  if (!ent) { if (tool === 'select') { clearOverlay(); markers.length = 0; selectInst(null); info('<p class="hint">Tap a part, a hole or a face to see its exact size. Double-tap a part to pick it up and move it.</p>'); } return; }
   if (tool === 'select') {
     clearOverlay(); markers.length = 0; selectInst(ent.inst, false);
     showEntity(ent, 0xff8a00);
@@ -595,7 +717,7 @@ $('bCloseParts').addEventListener('click', () => { $('drawer').hidden = true; })
 function setTool(t) {
   tool = t; picks = [];
   document.querySelectorAll('#tools [data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
-  if (t !== 'move') tctl.detach();
+  if (t !== 'move') detachMove();
   const o = $('toolOpts'); o.innerHTML = '';
   if (t === 'measure') info('<h3>Measure</h3><p class="hint">Tap two items: holes, faces, edges or corners. Distances come from the exact CAD data.</p>');
   if (t === 'datum') {
@@ -604,11 +726,17 @@ function setTool(t) {
     info('<h3>Datum</h3><p class="hint">Tap a corner, a round edge or a hole. All X / Y / Z positions are then given from that point.</p><p class="mut">Now: ' + esc(datumLabel) + '</p>');
   }
   if (t === 'move') {
-    o.innerHTML = '<div class="box"><button id="mT" class="on">Slide</button><button id="mR">Turn</button></div>';
+    o.innerHTML = '<div class="box"><button id="mT" class="on">Slide</button><button id="mR">Turn</button></div>' +
+      '<div class="box" id="mLock">' + ['free', 'x', 'y', 'z'].map((a) => `<button data-lk="${a}" class="${moveLock === a ? 'on' : ''}">${a === 'free' ? 'Any' : a.toUpperCase()}</button>`).join('') + '</div>' +
+      '<button id="mDone">Done</button>';
     $('mT').addEventListener('click', () => { tctl.setMode('translate'); $('mT').classList.add('on'); $('mR').classList.remove('on'); });
     $('mR').addEventListener('click', () => { tctl.setMode('rotate'); $('mR').classList.add('on'); $('mT').classList.remove('on'); });
-    tctl.setMode('translate');
-    info('<h3>Move</h3><p class="hint">Tap a part, then drag the arrows. Reset puts every part back to the design position. Moving never changes the design.</p>');
+    o.querySelectorAll('[data-lk]').forEach((b) => b.addEventListener('click', () => {
+      moveLock = b.dataset.lk; o.querySelectorAll('[data-lk]').forEach((x) => x.classList.toggle('on', x === b)); applyLock();
+    }));
+    $('mDone').addEventListener('click', () => { selectInst(null); setTool('select'); });
+    tctl.setMode('translate'); applyLock();
+    info(moveHint());
   }
   if (t === 'section') {
     section.on = true;
@@ -624,7 +752,7 @@ function setTool(t) {
     o.innerHTML = '<div class="box">Explode <input id="exR" type="range" min="0" max="100" value="' + explodeK * 100 + '" aria-label="explode"></div>';
     $('exR').addEventListener('input', (e) => { explodeK = e.target.value / 100; applyExplode(); });
   }
-  if (t === 'select') info('<p class="hint">Tap a part, a hole or a face to see its exact size.</p>');
+  if (t === 'select') info('<p class="hint">Tap a part, a hole or a face to see its exact size. Double-tap a part to pick it up and move it.</p>');
 }
 document.querySelectorAll('#tools [data-t]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.t)));
 
@@ -652,7 +780,7 @@ function applyExplode() {
 }
 function resetAll() {
   nodeObjs.forEach((g) => { const o = g.userData.origin; g.position.copy(o.p); g.quaternion.copy(o.q); g.scale.copy(o.s); });
-  moved.clear(); explodeK = 0; tctl.detach();
+  moved.clear(); explodeK = 0; detachMove();
   const r = document.getElementById('exR'); if (r) r.value = 0;
   world.updateMatrixWorld(true); markMoved();
   clearOverlay(); markers.length = 0; picks = [];
@@ -715,4 +843,4 @@ $('bCopy').addEventListener('click', async () => {
 resize();
 load().catch((e) => { $('ptext').textContent = 'Could not open the model: ' + e.message; $('pbar').style.background = '#c76a00'; console.error(e); });
 // test hook (used by the automatic viewer test; harmless for users)
-window.__cv = { get pack() { return pack; }, insts, measure, entityAt, onTap, view, setTool, toScreen, setUp, resetAll, get datum() { return datum; }, get camera() { return camera; }, canvas };
+window.__cv = { get pack() { return pack; }, insts, measure, entityAt, onTap, onDoubleTap, pickForMove, get tctl() { return tctl; }, view, setTool, toScreen, setUp, resetAll, get datum() { return datum; }, get camera() { return camera; }, canvas };
